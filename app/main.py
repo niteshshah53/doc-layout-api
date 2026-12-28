@@ -1,112 +1,38 @@
-"""
-app/main.py
------------
-FastAPI application factory and startup/shutdown lifecycle.
+"""Starts the app: loads the model once, then serves the API and the web page."""
 
-THE LIFESPAN PATTERN (contextmanager):
-  FastAPI (and Starlette) use a lifespan context manager to handle
-  startup and shutdown events. This replaced the older @app.on_event
-  approach in FastAPI 0.93+.
-
-  WHY IT MATTERS:
-    - Model is loaded ONCE when the process starts, held in memory
-    - All requests share the same model instance (no reload per request)
-    - On shutdown, we can cleanly release GPU memory (important for CUDA)
-    - If model loading fails, the app refuses to start → fail fast,
-      not fail silently on first request
-"""
-
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from loguru import logger
+from fastapi.staticfiles import StaticFiles
+from PIL import Image
 
-from app.config import get_settings
-from app.model import init_model
+from app import VERSION
+from app.analyzer import Analyzer
+from app.config import Settings
+from app.detector import Detector
 from app.routes import router
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    """
-    Startup: load model into memory.
-    Shutdown: release GPU memory.
-    """
-    settings = get_settings()
-    logger.info(f"Starting {settings.app_name} v{settings.app_version}")
-    logger.info(f"Debug mode: {settings.debug}")
-
-    # ── STARTUP ──────────────────────────────────────────────────────────
-    logger.info("Loading model...")
-    init_model()
-    
-    # Check if model loaded successfully
-    from app.model import get_model_info
-    model_info = get_model_info()
-    
-    if model_info.loaded:
-        logger.info(f"✓ Model loaded: {model_info.model_type} model is ready")
-    else:
-        logger.error(f"✗ Model failed to load: {model_info.error}")
-        logger.error("The API will start but inference requests will fail (503 Service Unavailable)")
-
-    logger.info("Application ready ✓")
-
-    yield  # ← application runs while we're yielded here
-
-    # ── SHUTDOWN ─────────────────────────────────────────────────────────
-    logger.info("Shutting down...")
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    settings: Settings = app.state.settings
+    # Without a model the app stops here, not at the first request.
+    model = Detector(settings.weights, settings.min_score)
+    # The first run is slow, so do it before the first user comes.
+    model.detect(Image.new("RGB", (640, 640), "white"))
+    app.state.analyzer = Analyzer(model, settings)
+    yield
 
 
-def create_app() -> FastAPI:
-    """
-    Application factory function.
-
-    WHY A FACTORY:
-      Instead of a module-level `app = FastAPI(...)`, we use a function.
-      This makes it easy to create multiple app instances in tests,
-      or to parametrise the app differently per environment.
-    """
-    settings = get_settings()
-
-    app = FastAPI(
-        title=settings.app_name,
-        version=settings.app_version,
-        description=(
-            "REST API for document-layout detection using the Docling Heron "
-            "RT-DETR model trained for document pages."
-        ),
-        lifespan=lifespan,
-        docs_url="/docs",       # Swagger UI
-        redoc_url="/redoc",     # ReDoc UI (alternative)
-        openapi_url="/openapi.json",
-    )
-
-    # ── CORS ─────────────────────────────────────────────────────────────
-    # Allows browser-based clients to call the API.
-    # In production: replace "*" with your actual frontend domain.
-    app.add_middleware(
-        CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
-        allow_methods=["GET", "POST"],
-        allow_headers=["*"],
-    )
-
-    # ── Routes ───────────────────────────────────────────────────────────
-    app.include_router(router, prefix="/api/v1")
-
-    @app.get("/", include_in_schema=False)
-    async def root():
-        return {
-            "message": f"{settings.app_name}",
-            "docs": "/docs",
-            "health": "/api/v1/health",
-        }
-
+def create_app(settings: Settings | None = None) -> FastAPI:
+    app = FastAPI(title="Layout Vision", version=VERSION, lifespan=lifespan)
+    app.state.settings = settings or Settings()
+    app.include_router(router)
+    frontend = app.state.settings.frontend
+    if frontend.is_dir():
+        app.mount("/", StaticFiles(directory=frontend, html=True))
     return app
 
 
-# Module-level app instance (used by uvicorn)
 app = create_app()

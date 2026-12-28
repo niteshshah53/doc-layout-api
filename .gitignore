@@ -1,51 +1,19 @@
 # Python
 __pycache__/
-*.py[cod]
-*.pyo
+.venv*/
 .pytest_cache/
+.ruff_cache/
 .mypy_cache/
-*.egg-info/
-dist/
-build/
-
-# Virtual environments
-.venv/
-venv/
-env/
-
-# Environment
-.env          # never commit real secrets
-
-# Model weights (often large — use git-lfs or cloud storage instead)
-models/*.pt
-models/*.pth
-models/*.onnx
-models/*.bin
-models/*.safetensors
-models/.cache/
-hf-cache/
-data/evaluation_samples/
-artifacts/evaluation/
-
-# Docker
-.dockerignore
-
-# IDE
-.vscode/
-.idea/
-*.swp
-
-# OS
-.DS_Store
-Thumbs.db
-
-# Logs
-*.log
-logs/
+.coverage
 
 # Frontend
-frontend/node_modules/
+node_modules/
 frontend/dist/
-frontend/.env
-frontend/.env.*
-!frontend/.env.example
+
+# Settings on this computer
+.env
+
+# Large files: created by scripts/export_model.py or downloaded for the benchmark
+models/
+data/
+artifacts/

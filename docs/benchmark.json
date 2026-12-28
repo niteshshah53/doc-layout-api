@@ -1,0 +1,53 @@
+{
+  "dataset": "DocLayNet v1.1, test, file 2 of 2",
+  "pages": 2499,
+  "regions": 32326,
+  "models": {
+    "egret-medium": {
+      "map": 0.569,
+      "map_50": 0.737,
+      "map_per_class": {
+        "Caption": 0.629,
+        "Footnote": 0.731,
+        "Formula": 0.179,
+        "List-item": 0.709,
+        "Page-footer": 0.483,
+        "Page-header": 0.668,
+        "Picture": 0.78,
+        "Section-header": 0.608,
+        "Table": 0.669,
+        "Text": 0.769,
+        "Title": 0.033
+      },
+      "at_service_score": {
+        "precision": 0.77,
+        "recall": 0.857
+      },
+      "file_mb": 79,
+      "median_ms": 119
+    },
+    "heron": {
+      "map": 0.598,
+      "map_50": 0.751,
+      "map_per_class": {
+        "Caption": 0.686,
+        "Footnote": 0.757,
+        "Formula": 0.218,
+        "List-item": 0.752,
+        "Page-footer": 0.508,
+        "Page-header": 0.72,
+        "Picture": 0.786,
+        "Section-header": 0.636,
+        "Table": 0.677,
+        "Text": 0.795,
+        "Title": 0.041
+      },
+      "at_service_score": {
+        "precision": 0.775,
+        "recall": 0.871
+      },
+      "file_mb": 172,
+      "median_ms": 307
+    }
+  }
+}
