@@ -1,0 +1,70 @@
+[project]
+name = "layout-vision"
+version = "2.0.0"
+description = "Finds the parts of a document page and turns PDFs into structured Markdown"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+# Needed by the running service. PyTorch is not needed: the model runs in ONNX Runtime.
+dependencies = [
+    "fastapi>=0.143",
+    "numpy>=2.1",
+    "onnxruntime>=1.32",
+    "pillow>=13.0",
+    "pydantic-settings>=2.15",
+    "pypdfium2>=5.0",
+    "python-multipart>=0.0.37",
+    "uvicorn>=0.54",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.13",
+    "mypy>=1.15",
+    "pytest>=8.0",
+    "pytest-cov>=6.0",
+    "ruff>=0.8",
+]
+# Converts the PyTorch model to ONNX (only once, at build time).
+export = [
+    "onnx>=1.24",
+    "onnxscript>=0.7",
+    "torch>=2.13",
+    "torchvision>=0.28",
+    "transformers>=4.53",
+]
+# Measures the accuracy on DocLayNet.
+benchmark = [
+    "pyarrow>=20.0",
+    "pycocotools>=2.0.10",
+]
+
+[tool.uv]
+package = false
+default-groups = ["dev"]
+index = [
+    { name = "pytorch-cpu", url = "https://download.pytorch.org/whl/cpu", explicit = true },
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+torchvision = { index = "pytorch-cpu" }
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "B", "C4", "UP", "ARG", "SIM"]
+
+[tool.mypy]
+files = ["app"]
+strict = true
+
+[[tool.mypy.overrides]]
+module = ["onnxruntime.*", "pypdfium2.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra -q"

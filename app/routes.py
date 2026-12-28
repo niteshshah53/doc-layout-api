@@ -1,150 +1,59 @@
-"""
-app/routes.py
--------------
-FastAPI route definitions. ONLY handles HTTP concerns:
-  - parsing the request
-  - calling the inference pipeline
-  - returning the response or a structured error
+"""The HTTP side: read the upload, call the analyzer, translate the errors."""
 
-WHAT DOES NOT BELONG HERE:
-  - model loading logic     → app/model.py
-  - inference logic         → app/inference.py
-  - config                  → app/config.py
-  - data schemas            → app/schemas.py
+from typing import Annotated
 
-This separation means you can unit-test inference.py without
-starting an HTTP server.
-"""
+from fastapi import APIRouter, File, HTTPException, Query, Request, UploadFile
 
-from fastapi import APIRouter, File, HTTPException, Response, UploadFile, status
-from loguru import logger
+from app import VERSION
+from app.analyzer import Analyzer, Busy
+from app.documents import UnreadableFile, UnsupportedFile
+from app.schemas import DocumentResult, Health, Problem
 
-from app.config import get_settings
-from app.inference import run_full_pipeline
-import app.model  # Import module to access model functions
-from app.schemas import ErrorResponse, HealthResponse, PredictionResponse
+router = APIRouter(prefix="/api/v1")
 
-router = APIRouter()
-settings = get_settings()
 
-# ── Health check ─────────────────────────────────────────────────────────────
-
-@router.get(
-    "/health",
-    response_model=HealthResponse,
-    summary="Health check",
-    description=(
-        "Returns service health status including which Docling layout model is loaded. "
-        "Used by Docker HEALTHCHECK and load balancers."
-    ),
-    tags=["Monitoring"],
-)
-async def health_check(response: Response) -> HealthResponse:
-    model_info = app.model.get_model_info()
-    model_info_dict = None
-    
-    if model_info.loaded:
-        model_info_dict = {
-            "type": model_info.model_type,
-            "error": model_info.error,
-        }
-    
-    if not model_info.loaded:
-        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
-
-    return HealthResponse(
-        status="ok" if model_info.loaded else "degraded",
-        model_loaded=model_info.loaded,
-        model_info=model_info_dict,
-        version=settings.app_version,
+@router.get("/health")
+async def health(request: Request) -> Health:
+    """The app only starts with a working model, so an answer means "ready"."""
+    settings = request.app.state.settings
+    return Health(
+        status="ok",
+        version=VERSION,
+        max_file_mb=settings.max_file_mb,
+        max_pages=settings.max_pages,
     )
 
 
-# ── Predict ───────────────────────────────────────────────────────────────────
-
+# "def" and not "async def": FastAPI then runs the slow work in a second thread,
+# and the server can answer other requests at the same time.
 @router.post(
-    "/predict",
-    response_model=PredictionResponse,
+    "/analyze",
     responses={
-        400: {"model": ErrorResponse, "description": "Invalid image or file type"},
-        413: {"model": ErrorResponse, "description": "File too large"},
-        500: {"model": ErrorResponse, "description": "Model inference failed"},
+        413: {"model": Problem, "description": "The file is too large"},
+        415: {"model": Problem, "description": "Not a PDF and not an image"},
+        422: {"model": Problem, "description": "The file is damaged or locked"},
+        503: {"model": Problem, "description": "Busy, try again"},
     },
-    summary="Detect document layout",
-    description=(
-        "Upload a document image (PNG, JPEG, TIFF, BMP, WEBP). Returns Docling "
-        "document-layout detections with confidence scores and bounding boxes."
-    ),
-    tags=["Inference"],
 )
-async def predict(
-    file: UploadFile = File(
-        ...,
-        description="Document image file. Max size controlled by MAX_FILE_SIZE_MB env var.",
-    ),
-) -> PredictionResponse:
-    # ── 1. Validate content type (fast check before reading bytes) ────────
-    allowed_content_types = {
-        "image/jpeg", "image/jpg", "image/png",
-        "image/tiff", "image/bmp", "image/webp",
-    }
-    if file.content_type not in allowed_content_types:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid content type '{file.content_type}'. "
-                   f"Allowed: {', '.join(sorted(allowed_content_types))}",
-        )
-
-    # ── 2. Read bytes & enforce size limit ────────────────────────────────
-    image_bytes = await file.read()
-    max_bytes = settings.max_file_size_mb * 1024 * 1024
-
-    if len(image_bytes) > max_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"File size {len(image_bytes) / 1e6:.1f}MB exceeds "
-                   f"limit of {settings.max_file_size_mb}MB.",
-        )
-
-    logger.info(
-        f"Received file: {file.filename!r} | "
-        f"type={file.content_type} | "
-        f"size={len(image_bytes) / 1e3:.1f}KB"
-    )
-
-    # ── 3. Check if model is loaded ───────────────────────────────────────
-    model_info = app.model.get_model_info()
-    if not model_info.loaded:
-        error_detail = (
-            "Model is not loaded. Server may still be initializing. "
-            "Check /health endpoint for status."
-        )
-        if model_info.error:
-            error_detail += f" Error: {model_info.error}"
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=error_detail,
-        )
-
-    # ── 4. Run inference pipeline ─────────────────────────────────────────
+def analyze(
+    request: Request,
+    file: Annotated[UploadFile, File(description="PDF, PNG, JPEG, TIFF, BMP or WebP")],
+    images: Annotated[bool, Query(description="Send the page pictures too")] = True,
+) -> DocumentResult:
+    """Find the parts of every page and return them in reading order."""
+    analyzer: Analyzer = request.app.state.analyzer
+    limit: int = request.app.state.settings.max_file_mb
+    if (file.size or 0) > limit * 1024 * 1024:
+        raise HTTPException(413, f"The file is larger than {limit} MB.")
     try:
-        result = run_full_pipeline(image_bytes)
-    except ValueError as e:
-        # ValueError = user error (bad image, unsupported format)
+        return analyzer.analyze(file.file.read(), with_images=images)
+    except UnsupportedFile as error:
+        raise HTTPException(415, str(error)) from error
+    except UnreadableFile as error:
+        raise HTTPException(422, str(error)) from error
+    except Busy as error:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(e),
-        )
-    except Exception as e:
-        # Unexpected errors = our problem
-        logger.exception(f"Inference failed for file {file.filename!r}: {e}")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Model inference failed. Check server logs.",
-        )
-
-    logger.info(
-        f"Prediction complete: {result.num_blocks} blocks | "
-        f"{result.inference_time_ms}ms"
-    )
-    return result
+            503,
+            "The server is busy with another document. Please try again.",
+            headers={"Retry-After": "10"},
+        ) from error

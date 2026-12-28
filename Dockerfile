@@ -1,38 +1,38 @@
-FROM python:3.11-slim AS runtime
+# 1. Build the web page.
+FROM node:24-slim AS frontend
+WORKDIR /build
+COPY frontend/package.json frontend/package-lock.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
 
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+# 2. Convert the model. PyTorch is needed only here and stays behind.
+FROM python:3.12-slim AS model
+COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /bin/uv
+WORKDIR /build
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-default-groups --group export --no-cache
+COPY scripts/export_model.py scripts/
+RUN uv run --no-sync python scripts/export_model.py
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
-    libglib2.0-0 \
-    libgl1 \
-    && rm -rf /var/lib/apt/lists/*
+# 3. Only the packages that the service needs.
+FROM python:3.12-slim AS packages
+COPY --from=ghcr.io/astral-sh/uv:0.11 /uv /bin/uv
+WORKDIR /srv
+COPY pyproject.toml uv.lock ./
+RUN uv sync --locked --no-default-groups --no-cache
 
-WORKDIR /app
-COPY requirements.txt .
-
-# Use the official CPU wheels for a reproducible CPU container. GPU execution
-# remains an optional host-native deployment and is not claimed as verified.
-RUN pip install --index-url https://download.pytorch.org/whl/cpu \
-    torch==2.3.0 torchvision==0.18.0 && \
-    pip install -r requirements.txt
-
-COPY app/ ./app/
-
-RUN groupadd --gid 1000 appuser && \
-    useradd --uid 1000 --gid 1000 --create-home --home-dir /home/appuser appuser && \
-    chown -R appuser:appuser /app /home/appuser
-USER appuser
-
-ENV DEVICE=cpu \
-    HOST=0.0.0.0 \
-    PORT=8000 \
-    MAX_FILE_SIZE_MB=10
-
+# 4. The final image: no Node.js, no PyTorch, no build tools.
+FROM python:3.12-slim
+WORKDIR /srv
+ENV PATH="/srv/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN useradd --uid 1000 --no-create-home app
+COPY --from=packages /srv/.venv .venv
+COPY --from=model /build/models/heron.onnx models/
+COPY --from=frontend /build/dist frontend/dist
+COPY app/ app/
+USER 1000
 EXPOSE 8000
-HEALTHCHECK --interval=30s --timeout=10s --start-period=120s --retries=3 \
-    CMD curl -f http://localhost:8000/api/v1/health || exit 1
-
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s CMD \
+    ["python", "-c", "from urllib.request import urlopen; urlopen('http://localhost:8000/api/v1/health')"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

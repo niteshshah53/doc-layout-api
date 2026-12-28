@@ -1,44 +1,25 @@
-"""
-app/config.py
--------------
-Centralised configuration using pydantic-settings.
-All values can be overridden via environment variables or a .env file.
+"""All settings in one place. Each one can be changed with an environment variable."""
 
-WHY THIS PATTERN:
-  - No hardcoded values scattered across files
-  - Easy to change behaviour per environment (dev / docker / cloud)
-  - Type-safe: pydantic validates types at startup, not at runtime
-"""
+from pathlib import Path
 
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from functools import lru_cache
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=".env",
-        env_file_encoding="utf-8",
-        protected_namespaces=(),
-    )
-    # ── API ──────────────────────────────────────────────────────────────
-    app_name: str = "Document Layout Detection API"
-    app_version: str = "1.0.0"
-    debug: bool = False
+    """Example: LAYOUT_MIN_SCORE=0.6 keeps only boxes with a score of 0.6 or more."""
 
-    # ── Model ────────────────────────────────────────────────────────────
-    model_config_path: str = "docling-project/docling-layout-heron"
-    model_score_threshold: float = Field(default=0.5, ge=0.0, le=1.0)
-    device: str = "cuda"          # "cuda" or "cpu" — override via env var
+    model_config = SettingsConfigDict(env_prefix="LAYOUT_", env_file=".env")
 
-    # ── Inference ────────────────────────────────────────────────────────
-    max_image_size: int = 1024    # resize longest edge to this before inference
-    max_file_size_mb: int = 10    # reject uploads larger than this
+    # Pydantic reserves names that start with "model_", so this is "weights".
+    weights: Path = Path("models/heron.onnx")
+    min_score: float = Field(default=0.5, gt=0, le=1)
 
-    # ── Server ───────────────────────────────────────────────────────────
-    host: str = "0.0.0.0"
-    port: int = 8000
+    max_file_mb: int = Field(default=20, gt=0)
+    max_pages: int = Field(default=20, gt=0)
+    max_megapixels: int = Field(default=50, gt=0)
 
-@lru_cache()          # ← singleton: parse settings only once per process
-def get_settings() -> Settings:
-    return Settings()
+    # How long a request waits when another document is being analysed.
+    max_wait_seconds: float = Field(default=20, ge=0)
+
+    frontend: Path = Path("frontend/dist")

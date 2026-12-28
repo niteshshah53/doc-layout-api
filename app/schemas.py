@@ -1,112 +1,46 @@
-"""
-app/schemas.py
---------------
-Pydantic models that define the shape of our API's inputs and outputs.
+"""The shape of the answers. FastAPI also builds the page /docs from it."""
 
-WHY PYDANTIC SCHEMAS MATTER:
-  1. Automatic validation — FastAPI validates request/response against these.
-     Invalid data → 422 Unprocessable Entity, not a 500 server crash.
-  2. Auto-generated OpenAPI docs (Swagger UI) — FastAPI reads these schemas
-     to build the /docs page. No manual documentation needed.
-  3. Type safety — your IDE will catch bugs at write time, not runtime.
-  4. Serialization — Pydantic handles JSON serialization cleanly.
-
-SEPARATION FROM BUSINESS LOGIC:
-  Schemas live in their own file. inference.py and routes.py import them.
-  This prevents circular imports and keeps each module's job clear.
-"""
-
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, Field
 
 
-class BoundingBox(BaseModel):
-    """
-    Axis-aligned bounding box in pixel coordinates.
-    Coordinates are relative to the ORIGINAL (pre-resize) image.
-    """
-    x1: float = Field(..., description="Left edge (pixels)")
-    y1: float = Field(..., description="Top edge (pixels)")
-    x2: float = Field(..., description="Right edge (pixels)")
-    y2: float = Field(..., description="Bottom edge (pixels)")
+class BlockBox(BaseModel):
+    """Pixels in the page image. (x1, y1) is the top left corner."""
 
-    @property
-    def width(self) -> float:
-        return self.x2 - self.x1
-
-    @property
-    def height(self) -> float:
-        return self.y2 - self.y1
-
-    @property
-    def area(self) -> float:
-        return self.width * self.height
+    x1: float
+    y1: float
+    x2: float
+    y2: float
 
 
-class LayoutBlock(BaseModel):
-    """
-    A single detected document-layout element.
-    """
-    label: str = Field(
-        ...,
-        description="Detected class label",
-        examples=["Title", "Text", "Table", "Picture"],
-    )
-    score: float = Field(
-        ...,
-        ge=0.0,
-        le=1.0,
-        description="Confidence score from the model (0.0 – 1.0)",
-    )
-    bbox: BoundingBox = Field(
-        ...,
-        description="Bounding box in original image coordinates",
-    )
+class Block(BaseModel):
+    label: str = Field(examples=["Title", "Text", "Table"])
+    score: float = Field(ge=0, le=1, description="How sure the model is")
+    box: BlockBox
+    text: str | None = Field(description="Text from the PDF. Empty for pictures.")
 
 
-class PredictionResponse(BaseModel):
-    """
-    Full response from the /predict endpoint.
-    """
-    num_blocks: int = Field(..., description="Total number of detected layout blocks")
-    image_size: dict[str, int] = Field(
-        ...,
-        description="Original image dimensions",
-        examples=[{"width": 2480, "height": 3508}],
-    )
-    inference_time_ms: float = Field(
-        ...,
-        description="Time taken for model inference (excludes pre/post processing)",
-    )
-    blocks: list[LayoutBlock] = Field(
-        default_factory=list,
-        description="Detected layout blocks, sorted by reading order (top-to-bottom, left-to-right)",
-    )
+class PageResult(BaseModel):
+    number: int = Field(description="Page number, starting at 1")
+    width: int
+    height: int
+    has_text: bool = Field(description="False for photos and scans")
+    detection_ms: float = Field(description="Time in the model, without the rest")
+    image: str | None = Field(description="The page as a data URL (WebP)")
+    blocks: list[Block] = Field(description="In reading order")
 
 
-class ErrorResponse(BaseModel):
-    """
-    Standardised error response shape.
-    Using a schema (not bare dicts) means errors are also documented in Swagger.
-    """
-    error: str = Field(..., description="Human-readable error message")
-    detail: str | None = Field(default=None, description="Additional context")
+class DocumentResult(BaseModel):
+    page_count: int = Field(description="Pages in the file")
+    pages: list[PageResult] = Field(description="Analysed pages")
+    markdown: str
 
 
-class HealthResponse(BaseModel):
-    """Response for the /health endpoint — used by Docker/k8s health checks."""
-    model_config = ConfigDict(protected_namespaces=())
-
+class Health(BaseModel):
     status: str
-    model_loaded: bool
-    model_info: dict | None = Field(
-        default=None,
-        description=(
-            "Details about the loaded model. Contains 'type' (primary/fallback) "
-            "and optionally 'error' if fallback was loaded due to primary failure."
-        ),
-        examples=[
-            {"type": "primary", "error": None},
-            {"type": "fallback", "error": "Primary model load failed: [details]"},
-        ]
-    )
     version: str
+    max_file_mb: int
+    max_pages: int
+
+
+class Problem(BaseModel):
+    detail: str
